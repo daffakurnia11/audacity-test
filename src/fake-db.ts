@@ -8,11 +8,12 @@ interface UserRecord {
 }
 
 /**
- * Minimal in-memory stand-in for the users table. Supports the two statement
+ * Minimal in-memory stand-in for the users table. Supports the statement
  * shapes used by the auth module:
- *   SELECT <cols> FROM users WHERE email = <value> [LIMIT n]
+ *   SELECT <cols> FROM users WHERE LOWER(email) = LOWER($n) [LIMIT n]
  *   INSERT INTO users (<cols>) VALUES (<values>) RETURNING <cols>
- * where <value> is either a '$n' placeholder or a single-quoted literal.
+ *   UPDATE users SET password_hash = $1 WHERE id = $2
+ * where each of <values> is either a '$n' placeholder or a single-quoted literal.
  */
 export class FakeDatabase implements Database {
   readonly users: UserRecord[] = [];
@@ -23,11 +24,11 @@ export class FakeDatabase implements Database {
     this.log.push({ sql, params });
     const text = sql.trim().replace(/\s+/g, ' ');
 
-    const select = text.match(/^SELECT (.+) FROM users WHERE email = (\$\d+|'[^']*')(?: LIMIT (\d+))?$/i);
+    const select = text.match(/^SELECT (.+) FROM users WHERE LOWER\(email\) = LOWER\((\$\d+)\)(?: LIMIT (\d+))?$/i);
     if (select) {
       const [, cols, raw, limit] = select;
-      const email = this.resolve(raw, params);
-      const matches = this.users.filter((u) => u.email === email);
+      const email = String(this.resolve(raw, params)).toLowerCase();
+      const matches = this.users.filter((u) => u.email.toLowerCase() === email);
       return matches.slice(0, limit ? Number(limit) : undefined).map((u) => this.pick(u, cols));
     }
 
@@ -42,6 +43,12 @@ export class FakeDatabase implements Database {
       });
       this.users.push(record);
       return [this.pick(record, returning)];
+    }
+
+    if (/^UPDATE users SET password_hash = \$1 WHERE id = \$2$/i.test(text)) {
+      const user = this.users.find((u) => u.id === params[1]);
+      if (user) user.password_hash = String(params[0]);
+      return [];
     }
 
     throw new Error(`FakeDatabase: unsupported query: ${sql}`);
