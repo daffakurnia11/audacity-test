@@ -1,0 +1,724 @@
+ ▐▛███▛█   Claude Code v2.1.353
+▝▜██████▀  Opus 5.5 · Claude Team
+ ▝▝   ▝▝   ~/Projects/Sandbox
+
+
+❯ [Image #1] Which one do you prefer?                                           
+  ⎿  [Image #1]
+
+⏺ My pick is #3, Review an AI-generated login module. If security isn't your
+  strong suit, take #2 instead.
+
+  - #3 (review): You write findings, so there's no build that can break and no
+    environment to set up. You can show senior judgment fast. Things to check:
+    - Password hashing: is it bcrypt or argon2, or plain/MD5?
+    - Timing-safe comparison of passwords and tokens.
+    - SQL injection.
+    - User enumeration: different errors for "no such user" and "wrong
+      password".
+    - No rate limiting or lockout.
+    - Session fixation: is the session ID regenerated after login?
+    - Cookie flags: HttpOnly, Secure, SameSite.
+    - CSRF.
+    - Secrets hardcoded in the code.
+    - Missing or weak input validation.
+    - Error messages that leak details.
+    - JWT problems: alg:none, no expiry check.
+
+    Rank each finding by severity and suggest the fix. Senior reviewers get
+    graded on how they prioritise.
+  - #2 (timesheet bug): It's tightly scoped. Hours landing on the wrong day is
+    almost always a timezone problem: storing local time, server and client in
+    different zones, new Date('YYYY-MM-DD') reading the date as UTC, or a
+    daylight-saving edge. The risk is losing time getting the repo to run.
+  - #1 (expense payback): I'd avoid it. It's an API plus a page in 45 minutes,
+    the most scope with the least room for mistakes. Unless CRUD is your speed
+    run, you may run out of time.
+
+  Before you start, check the rules on whether you can use AI during the task
+  itself.
+
+✻ Cooked for 13s · done 2:40 AM
+
+❯ [Image #2] Here is the downloaded files                                       
+  /Users/daffa/Downloads/09-login-review                                        
+  ⎿  [Image #2]
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+⏺ Existing hashes are unsalted SHA-256 and some emails are mixed-case, so new
+  code has to accept the old hashes and upgrade them at login. I'm writing that
+  fix now. · summary
+
+⏺ Write(~/Downloads/09-login-review/src/auth.ts)
+  ⎿  Couldn't write file
+
+  Read 4 files (ctrl+o to expand)
+
+⏺ Write(~/Downloads/09-login-review/src/auth.ts)
+  ⎿  Added 70 lines, removed 13 lines
+      1 -import { createHash } from 'node:crypto';                       
+      1 +import { createHash, randomBytes, scrypt, timingSafeEqual } from
+        + 'node:crypto';                                                 
+      2 +import { promisify } from 'node:util';                          
+      3 
+      4 +const scryptAsync = promisify(scrypt) as (password: string, salt
+        +: Buffer, keylen: number) => Promise<Buffer>;                   
+      5 +                                                                
+      6  export type Row = Record<string, unknown>;
+      7 
+      8  export interface Database {
+     ...
+       22  }
+       23 
+       24  const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+       25 +const MIN_PASSWORD_LENGTH = 8;                                
+       26 +const MAX_PASSWORD_LENGTH = 1024;                             
+       27 +const KEY_LENGTH = 64;                                        
+       28 +const LEGACY_SHA256 = /^[0-9a-f]{64}$/;                       
+       29 +// Same message for unknown email and wrong password: no accou
+          +nt enumeration.                                               
+       30 +const INVALID_CREDENTIALS = 'Invalid email or password';      
+       31 
+       23 -function hashPassword(password: string): string {             
+       24 -  return createHash('sha256').update(password).digest('hex'); 
+       32 +function normalizeEmail(email: string): string {              
+       33 +  return email.trim().toLowerCase();                          
+       34  }
+       35 
+       36 +export async function hashPassword(password: string): Promise<
+          +string> {                                                     
+       37 +  const salt = randomBytes(16);                               
+       38 +  const key = await scryptAsync(password, salt, KEY_LENGTH);  
+       39 +  return `scrypt$${salt.toString('hex')}$${key.toString('hex')
+          +}`;                                                           
+       40 +}                                                             
+       41 +                                                              
+       42 +function safeEqualHex(a: string, b: string): boolean {        
+       43 +  const x = Buffer.from(a, 'hex');                            
+       44 +  const y = Buffer.from(b, 'hex');                            
+       45 +  return x.length === y.length && timingSafeEqual(x, y);      
+       46 +}                                                             
+       47 +                                                              
+       48 +/** Verifies new scrypt hashes and the legacy unsalted SHA-256
+          + hashes already in the users table. */                        
+       49 +export async function verifyPassword(password: string, stored:
+          + string): Promise<boolean> {                                  
+       50 +  if (stored.startsWith('scrypt$')) {                         
+       51 +    const [, saltHex, keyHex] = stored.split('$');            
+       52 +    const key = await scryptAsync(password, Buffer.from(saltHe
+          +x, 'hex'), KEY_LENGTH);                                       
+       53 +    return safeEqualHex(key.toString('hex'), keyHex);         
+       54 +  }                                                           
+       55 +  if (LEGACY_SHA256.test(stored)) {                           
+       56 +    return safeEqualHex(createHash('sha256').update(password).
+          +digest('hex'), stored);                                       
+       57 +  }                                                           
+       58 +  return false;                                               
+       59 +}                                                             
+       60 +                                                              
+       61 +// Burned on unknown emails so login takes the same time wheth
+          +er or not the account exists.                                 
+       62 +const DUMMY_HASH = hashPassword('dummy-password-for-timing'); 
+       63 +                                                              
+       64  export class AuthService {
+       65    constructor(private readonly db: Database) {}
+       66 
+       67    private async findByEmail(email: string): Promise<Row | unde
+           fined> {
+       68 +    // Case-insensitive: existing rows hold mixed-case emails 
+          +(see fixtures).                                               
+       69      const rows = await this.db.query(
+       32 -      `SELECT id, email, password_hash FROM users WHERE email 
+          -= '${email}' LIMIT 1`,                                        
+       70 +      'SELECT id, email, password_hash FROM users WHERE LOWER(
+          +email) = LOWER($1) LIMIT 1',                                  
+       71 +      [email],                                                
+       72      );
+       73      return rows[0];
+       74    }
+       75 
+       76    async signup(email: string, password: string): Promise<User>
+            {
+       38 -    if (!EMAIL_PATTERN.test(email)) {                         
+       77 +    if (typeof email !== 'string' || !EMAIL_PATTERN.test(email
+          +.trim())) {                                                   
+       78        throw new AuthError('Invalid email address');
+       79      }
+       41 -    if (!password) {                                          
+       42 -      throw new AuthError('Password is required');            
+       80 +    if (typeof password !== 'string' || password.length < MIN_
+          +PASSWORD_LENGTH) {                                            
+       81 +      throw new AuthError(`Password must be at least ${MIN_PAS
+          +SWORD_LENGTH} characters`);                                   
+       82      }
+       83 +    if (password.length > MAX_PASSWORD_LENGTH) {              
+       84 +      throw new AuthError('Password is too long');            
+       85 +    }                                                         
+       86 +    const normalized = normalizeEmail(email);                 
+       87 
+       45 -    const existing = await this.findByEmail(email);           
+       88 +    const existing = await this.findByEmail(normalized);      
+       89      if (existing) {
+       90        throw new AuthError('An account with this email already 
+           exists');
+       91      }
+       92 
+       93 +    // Check-then-insert can race; a unique index on LOWER(ema
+          +il) is the real guard.                                        
+       94      const rows = await this.db.query(
+       95        'INSERT INTO users (email, password_hash) VALUES ($1, $2
+           ) RETURNING id, email',
+       52 -      [email, hashPassword(password)],                        
+       96 +      [normalized, await hashPassword(password)],             
+       97      );
+       98 
+       99      return { id: Number(rows[0].id), email: String(rows[0].ema
+           il) };
+      100    }
+      101 
+      102    async login(email: string, password: string): Promise<User>
+           {
+       59 -    const user = await this.findByEmail(email);               
+      103 +    if (typeof email !== 'string' || typeof password !== 'stri
+          +ng' || password.length > MAX_PASSWORD_LENGTH) {               
+      104 +      throw new AuthError(INVALID_CREDENTIALS);               
+      105 +    }                                                         
+      106 +    const user = await this.findByEmail(normalizeEmail(email))
+          +;                                                             
+      107      if (!user) {
+       61 -      throw new AuthError('No account found for this email'); 
+      108 +      await verifyPassword(password, await DUMMY_HASH);       
+      109 +      throw new AuthError(INVALID_CREDENTIALS);               
+      110      }
+      111 
+       64 -    if (hashPassword(password) !== user.password_hash) {      
+       65 -      throw new AuthError('Incorrect password');              
+      112 +    const stored = String(user.password_hash);                
+      113 +    if (!(await verifyPassword(password, stored))) {          
+      114 +      throw new AuthError(INVALID_CREDENTIALS);               
+      115      }
+      116 
+      117 +    // Upgrade legacy SHA-256 hashes on successful login.     
+      118 +    if (!stored.startsWith('scrypt$')) {                      
+      119 +      await this.db.query('UPDATE users SET password_hash = $1
+          + WHERE id = $2', [                                            
+      120 +        await hashPassword(password),                         
+      121 +        user.id,                                              
+      122 +      ]);                                                     
+      123 +    }                                                         
+      124 +                                                              
+      125      return { id: Number(user.id), email: String(user.email) };
+      126    }
+      127  }
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Now the tests: SQL injection, legacy hash login plus upgrade, mixed-case
+  emails, enumeration, salting.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ All 15 tests pass. Writing NOTES.md.
+
+⏺ Write(~/Downloads/09-login-review/NOTES.md)
+  ⎿  Added 56 lines, removed 3 lines
+       1 -# Notes                                                        
+       1 +# Review: AI-generated signup/login module                     
+       2 
+       3 -Write here anything the task asks you to write: an explanation,
+         - a list, a review.                                             
+       4 -If the task asks for nothing written, leave this file as it is.
+       3 +Verdict: **do not merge as-is.** The tests pass, but they only 
+         +cover the happy path. The code has                             
+       4 +one critical security hole, weak password storage, and it would
+         + break login for some of the                                   
+       5 +40,000 existing accounts.                                      
+       6 +                                                               
+       7 +## Findings by severity                                        
+       8 +                                                               
+       9 +### Critical                                                   
+      10 +1. **SQL injection in `findByEmail`.** The email is put into th
+         +e SQL string directly                                          
+      11 +   (`WHERE email = '${email}'`). Login does not validate the em
+         +ail at all, so anyone can send                                 
+      12 +   `' OR '1'='1` or worse against the production `users` table.
+         + **Fixed:** parameterised (`$1`).                              
+      13 +2. **Unsalted, fast SHA-256 password hashes.** A leaked table i
+         +s cheap to crack with GPUs or                                  
+      14 +   rainbow tables, and users with the same password get the sam
+         +e hash. **Fixed:** salted `scrypt`                             
+      15 +   (Node stdlib, async so it doesn't block the event loop). The
+         + stored format is `scrypt$salt$key`.                           
+      16 +                                                               
+      17 +### High                                                       
+      18 +3. **The existing users table would break.** The 40k rows hold 
+         +legacy SHA-256 hashes. A plain                                 
+      19 +   switch to a new hash would lock every existing user out. **F
+         +ixed:** `verifyPassword` accepts                               
+      20 +   both formats, and a successful legacy login re-hashes the pa
+         +ssword with scrypt                                             
+      21 +   (`UPDATE ... SET password_hash`). Old hashes upgrade as user
+         +s log in. Once most users have                                 
+      22 +   migrated, follow up by wrapping the remaining legacy hashes 
+         +as `scrypt(sha256)`.                                           
+      23 +4. **Email matching is case-sensitive, but the existing data is
+         + mixed-case**                                                  
+      24 +   (`Marta.Lopez@Example.com`, `OLGA.IVANOVA@EXAMPLE.COM`). Tho
+         +se users can't log in with the                                 
+      25 +   lowercase email, and someone could sign up a second account 
+         +for the same mailbox with                                      
+      26 +   different casing. **Fixed:** lookup is `LOWER(email) = LOWER
+         +($1)`, and new emails are trimmed                              
+      27 +   and lowercased before storing. Existing rows are left unchan
+         +ged.                                                           
+      28 +5. **Non-constant-time hash comparison** (`!==`) leaks timing. 
+         +**Fixed:** `timingSafeEqual`.                                  
+      29 +                                                               
+      30 +### Medium                                                     
+      31 +6. **Account enumeration.** "No account found" and "Incorrect p
+         +assword" tell an attacker which                                
+      32 +   emails are registered. **Fixed:** one `Invalid email or pass
+         +word` message, and unknown emails                              
+      33 +   still run a dummy hash so response time doesn't give it away
+         +. (Signup still says "already                                  
+      34 +   exists". Removing that needs an email-verification flow, whi
+         +ch is out of scope.)                                           
+      35 +7. **No password policy.** A one-character password was accepte
+         +d. **Fixed:** minimum 8                                        
+      36 +   characters. Also a 1024-character maximum, so huge inputs ca
+         +n't be used to burn CPU.                                       
+      37 +8. **Duplicate-signup race.** Two signups at the same moment ca
+         +n both pass the check before                                   
+      38 +   either inserts. **Not fixed in code:** the real guard is a D
+         +B unique index on `LOWER(email)`.                              
+      39 +   Check for existing case-duplicates in the 40k rows before ad
+         +ding it.                                                       
+      40 +                                                               
+      41 +### Low / follow-ups (not in this module's scope)              
+      42 +- No rate limiting or lockout on login. This belongs in the HTT
+         +P layer or a gateway.                                          
+      43 +- No session or token issuance yet. When added: regenerate the 
+         +session on login,                                              
+      44 +  HttpOnly/Secure/SameSite cookies.                            
+      45 +- No runtime type checks on inputs from the request. Added basi
+         +c `typeof` guards.                                             
+      46 +- The fake DB matched SQL text, so the injection went unnoticed
+         +. It now also supports                                         
+      47 +  `LOWER(...)` and `UPDATE`.                                   
+      48 +                                                               
+      49 +## Tests added (`src/auth.test.ts`)                            
+      50 +- SQL injection: the email never appears in the SQL text, and t
+         +he `' OR '1'='1` login fails.                                  
+      51 +- Hashes are salted, so the same password gives different hashe
+         +s, neither equal to the legacy SHA-256.                        
+      52 +- A legacy SHA-256 user can log in, gets upgraded to scrypt, an
+         +d can log in again.                                            
+      53 +- A wrong password does not upgrade the legacy hash.           
+      54 +- Mixed-case existing email: login works, and a case-variant du
+         +plicate signup is rejected.                                    
+      55 +- New emails are stored normalised.                            
+      56 +- Unknown email and wrong password give the same error.        
+      57 +- Short passwords are rejected.                                
+
+⏺ Review and fixes are done in /Users/daffa/Downloads/09-login-review. The 7
+  original tests and 8 new ones all pass, 15 in total.
+
+  Problems found and fixed in src/auth.ts:
+  1. Critical: SQL injection in the email lookup. The query now passes the email
+     as a parameter ($1) instead of pasting it into the SQL string.
+  2. Critical: passwords were stored as unsalted SHA-256. New passwords use
+     salted scrypt from Node's built-in crypto, with a constant-time comparison.
+  3. High, and the main trap in this task: the 40,000 existing users all have
+     SHA-256 hashes, so switching hashes outright would lock them all out. Login
+     now accepts both formats and upgrades an old hash to scrypt when the user
+     logs in successfully.
+  4. High: some existing emails are mixed-case (Marta.Lopez@Example.com), so
+     lowercase logins would fail and duplicate signups would get through. The
+     lookup now ignores case, and new emails are trimmed and lowercased before
+     storing.
+  5. Medium:
+     - "No account found" and "Incorrect password" are now one message, so
+       attackers can't tell which emails are registered. Unknown emails still
+       run a hash so the response time matches.
+     - Passwords must be at least 8 characters, with a 1024-character maximum.
+
+  Also changed:
+  - src/fake-db.ts now understands the case-insensitive lookup and the
+    hash-upgrade UPDATE.
+  - NOTES.md has the full review ranked by severity. It also lists what I left
+    out of scope: the duplicate-signup race needs a database unique index on
+    lowercased email, and rate limiting belongs in the HTTP layer.
+
+  What you still need to do:
+  - Push to a public GitHub repo: cd ~/Downloads/09-login-review && git init && 
+    git add -A && git commit -m "Fix SQLi, hashing, legacy migration, email 
+    case" && gh repo create 09-login-review --public --source . --push. Leave
+    node_modules out: add a .gitignore first.
+  - Save this conversation: run /export and add the .md file to the repo or your
+    submission.
+  - Before you press "I'm done": read the diff so you can explain each fix.
+    They'll ask about the legacy-hash migration.
+
+  Want me to commit these changes, create the public GitHub repo and push to it?
+
+✻ Baked for 1m 45s · done 2:43 AM
+
+❯ Revert first, let me setup the github repo                                    
+
+  Ran 3 shell commands (ctrl+o to expand)
+
+⏺ I put back the four files I'd changed (NOTES.md, src/auth.ts, src/fake-db.ts,
+  src/auth.test.ts) from your 09-login-review.zip. A byte-for-byte comparison
+  confirms they match the zip, so the folder is back to the starter files.
+
+  I kept a copy of my fixed versions in
+  /private/tmp/claude-501/s/991691390940/scratchpad/fixed, so nothing is lost.
+
+  To set up the repo:
+  1. Add a .gitignore containing node_modules/.
+  2. Run git init, then commit the starter files as the first commit.
+  3. Create the public GitHub repo and push.
+
+  When that's done, tell me and I'll re-apply the fixes as separate commits.
+  That way your history shows the work step by step:
+  1. Fix SQL injection.
+  2. Switch to salted scrypt hashing, with the legacy SHA-256 fallback and
+     upgrade on login.
+  3. Case-insensitive email matching.
+  4. One error message for unknown email and wrong password, plus the password
+     length limits.
+  5. Tests.
+  6. NOTES.md.
+
+  You're at about 26 minutes left, so keep the setup quick.
+
+✻ Baked for 21s · done 2:45 AM
+
+❯ /caveman:caveman Done. Do it again using /ponytail:ponytail full              
+
+  Ran 2 shell commands · 1 failed (ctrl+o to expand)
+
+⏺ Repo clean on master, tracking origin. Re-applying fixes one commit at a time,
+  with leaner code this pass.
+
+  Ran 2 shell commands · 1 failed (ctrl+o to expand)
+
+⏺ node_modules is gone, so reinstalling. Adding .gitignore too.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Commit 2: salted scrypt, legacy SHA-256 fallback, upgrade on login.
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Commit 3: case-insensitive email matching.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Commit 4: no account enumeration, password length limits.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Commit 5: NOTES.md, then push.
+
+  No result recorded for 1 call, did not run 1 other call (ctrl+o to expand)
+  ⎿  $ cd /Users/daffa/Downloads/09-login-review && cat > NOTES.md <<'EOF'
+     # Review: AI-generated signup/login module…
+  ⎿  Interrupted · What should Claude do instead?
+  ⎿  1 action not run · auto mode's check had no usable answer
+
+∷ Interrupted · What should Claude do instead?
+
+❯ Revert the commit, do not commit first, I need to review it first. Also,      
+  create a new branch from master branch                                        
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ The 4 commits are local only and were never pushed. I'll undo them without
+  discarding the changes, which stay in the working tree, then move them to a
+  new branch.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ I undid the 4 commits and created a new branch fix/login-review from master.
+  Nothing was pushed: GitHub still has only init, and local master is back there
+  too.
+
+  The changes are on the new branch, uncommitted and unstaged, ready for you to
+  review:
+  - src/auth.ts, src/fake-db.ts and src/auth.test.ts hold the fixes. All 15
+    tests passed before the undo.
+  - .gitignore is new and contains node_modules/.
+  - package-lock.json changed only because npm install rewrote it, not by hand.
+    If you don't want that in the diff, run git checkout package-lock.json to
+    drop it.
+
+  NOTES.md is still the original. My last command, which would have written it,
+  was rejected, so the review write-up doesn't exist yet. Run git diff to read
+  the code changes.
+
+  Should I write NOTES.md now, as an uncommitted file, for you to review with
+  the rest?
+
+✻ Crunched for 19s · done 2:51 AM
+
+❯ yes, write NOTES.md                                                           
+
+  Read 1 file (ctrl+o to expand)
+
+⏺ Write(~/Downloads/09-login-review/NOTES.md)
+  ⎿  Added 52 lines, removed 3 lines
+       1 -# Notes                                                        
+       1 +# Review: AI-generated signup/login module                     
+       2 
+       3 -Write here anything the task asks you to write: an explanation,
+         - a list, a review.                                             
+       4 -If the task asks for nothing written, leave this file as it is.
+       3 +**Verdict: do not merge as-is.** The tests pass, but they only 
+         +cover the happy path. The code has a                           
+       4 +critical security hole, stores passwords weakly, and would brea
+         +k login for some of the 40,000                                 
+       5 +existing accounts.                                             
+       6 +                                                               
+       7 +## Findings by severity                                        
+       8 +                                                               
+       9 +### Critical                                                   
+      10 +1. **SQL injection in `findByEmail`.** The email was pasted int
+         +o the SQL string                                               
+      11 +   (`WHERE email = '${email}'`), and login doesn't validate it,
+         + so `' OR '1'='1` reaches the                                  
+      12 +   production table. **Fixed:** the email is passed as a bound 
+         +parameter (`$1`).                                              
+      13 +2. **Unsalted, fast SHA-256 password hashes.** A leaked table i
+         +s cheap to crack, and identical                                
+      14 +   passwords produce identical hashes. **Fixed:** salted `scryp
+         +t` from Node's built-in crypto                                 
+      15 +   (async, so it doesn't block the event loop), compared with `
+         +timingSafeEqual`.                                              
+      16 +                                                               
+      17 +### High                                                       
+      18 +3. **Existing users would be locked out.** All 40k rows hold le
+         +gacy SHA-256 hashes, so swapping                               
+      19 +   the hash alone breaks every login. **Fixed:** verification a
+         +ccepts both formats, and a                                     
+      20 +   successful legacy login re-hashes the password with scrypt. 
+         +Follow-up: once most users have                                
+      21 +   migrated, wrap the remaining legacy hashes as `scrypt(sha256
+         +)` so no SHA-256 hash stays at rest.                           
+      22 +4. **Case-sensitive email matching against mixed-case data** (`
+         +Marta.Lopez@Example.com`,                                      
+      23 +   `OLGA.IVANOVA@EXAMPLE.COM`). Those users couldn't log in wit
+         +h a different casing, and a case                               
+      24 +   variant could sign up as a second account. **Fixed:** lookup
+         + uses `LOWER(email) = LOWER($1)`,                              
+      25 +   and new emails are trimmed and lowercased before storing. Ex
+         +isting rows are left unchanged.                                
+      26 +                                                               
+      27 +### Medium                                                     
+      28 +5. **Account enumeration.** "No account found" versus "Incorrec
+         +t password" told attackers which                               
+      29 +   emails are registered. **Fixed:** both cases return the same
+         + message, and unknown emails                                   
+      30 +   still hash against a dummy hash so timing matches. Signup st
+         +ill reveals "already exists";                                  
+      31 +   fixing that needs an email-verification flow, which is out o
+         +f scope.                                                       
+      32 +6. **No password policy.** A one-character password was accepte
+         +d. **Fixed:** 8 to 1024                                        
+      33 +   characters; the upper limit caps the hashing cost per reques
+         +t.                                                             
+      34 +7. **Duplicate-signup race.** Two concurrent signups can both p
+         +ass the check before either                                    
+      35 +   inserts. **Not fixed in code:** add a unique index on `LOWER
+         +(email)`, after checking the                                   
+      36 +   existing 40k rows for case duplicates.                      
+      37 +                                                               
+      38 +### Low / out of scope for this module                         
+      39 +- No rate limiting or lockout on login. This belongs in the HTT
+         +P layer or a gateway.                                          
+      40 +- No session handling yet. When it's added: regenerate the sess
+         +ion on login and use                                           
+      41 +  HttpOnly/Secure/SameSite cookies.                            
+      42 +- The fake DB matched SQL text, which is why the tests missed t
+         +he injection. It now also                                      
+      43 +  handles `LOWER(...)` and the hash-upgrade `UPDATE`.          
+      44 +                                                               
+      45 +## Tests added                                                 
+      46 +- SQL injection: user input never appears in the SQL text, and 
+         +the `' OR '1'='1` login fails.                                 
+      47 +- The same password produces different hashes (salted), and nei
+         +ther is plain SHA-256.                                         
+      48 +- A legacy SHA-256 user can log in, is upgraded to scrypt, and 
+         +can log in again.                                              
+      49 +- A wrong password does not upgrade the legacy hash.           
+      50 +- A mixed-case existing email logs in, and a case-variant dupli
+         +cate signup is rejected.                                       
+      51 +- New emails are stored lowercased.                            
+      52 +- Unknown email and wrong password return the same error.      
+      53 +- Short passwords are rejected on signup.                      
+
+⏺ I wrote NOTES.md on fix/login-review. It's not committed, so it sits with the
+  other uncommitted changes for your review. The file:
+  - opens by saying not to merge the code as it stands;
+  - lists 7 problems ranked by severity, each marked fixed or not fixed;
+  - names what's out of scope (rate limiting, sessions);
+  - lists the 8 new tests.
+
+  The task requires NOTES.md at the top of the repo, so it stays at the root.
+
+  When you're done reviewing, say "commit" and I'll commit and push. If you'd
+  rather do it yourself:
+  1. git add -A
+  2. git commit
+  3. git push -u origin fix/login-review
+
+  Your code is taken 10 minutes after you press "I'm done", so push before that
+  window closes. Also save this conversation with /export, because the hand-in
+  asks for it.
+
+✻ Worked for 20s · done 2:51 AM
+
+❯ /ponytail:ponytail-review                                                     
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Review covers the uncommitted diff on fix/login-review. The diff is mostly
+  lean already; I found 2 small cuts, both in the test-only fake database.
+
+  src/fake-db.ts:L28-34: shrink. The regex still accepts both email = $1 and
+  LOWER(email) = LOWER($1), but auth.ts now only sends the LOWER(...) form. Make
+  LOWER(...) required and always lowercase, which removes the lower capture
+  group and the norm helper:
+  const select = text.match(/^SELECT (.+) FROM users WHERE LOWER\(email\) = 
+  LOWER\((\$\d+)\)(?: LIMIT (\d+))?$/i);
+  if (select) {
+    const [, cols, raw, limit] = select;
+    const email = String(this.resolve(raw, params)).toLowerCase();
+    const matches = this.users.filter((u) => u.email.toLowerCase() === email);
+
+  src/fake-db.ts:L13: delete. With that change the old form is no longer
+  supported, so the doc comment should describe only the LOWER(...) form: SELECT
+  <cols> FROM users WHERE LOWER(email) = LOWER($n) [LIMIT n].
+
+  auth.ts itself has nothing to cut. scrypt, timingSafeEqual and promisify
+  already come from Node's standard library, and each new line is either a
+  security fix or the legacy-hash upgrade. The 8 new tests each cover one fix,
+  so they stay.
+
+  net: -3 lines possible.
+
+  I haven't applied these. Tell me if you want them.
+
+✻ Churned for 15s · done 2:52 AM
+
+❯ apply the fake-db cuts                                                        
+
+  Read 1 file (ctrl+o to expand)
+
+⏺ Update(~/Downloads/09-login-review/src/fake-db.ts)
+  ⎿  Added 3 lines, removed 3 lines
+       8  }
+       9 
+      10  /**
+      11 - * Minimal in-memory stand-in for the users table. Supports the
+         - two statement                                                 
+      11 + * Minimal in-memory stand-in for the users table. Supports the
+         + statement                                                     
+      12   * shapes used by the auth module:
+      13 - *   SELECT <cols> FROM users WHERE email = <value> [LIMIT n]  
+         -(or LOWER(email) = LOWER(<value>))                             
+      13 + *   SELECT <cols> FROM users WHERE LOWER(email) = LOWER($n) [L
+         +IMIT n]                                                        
+      14   *   INSERT INTO users (<cols>) VALUES (<values>) RETURNING <co
+          ls>
+      15   *   UPDATE users SET password_hash = $1 WHERE id = $2
+      16 - * where <value> is either a '$n' placeholder or a single-quote
+         -d literal.                                                     
+      16 + * where each of <values> is either a '$n' placeholder or a sin
+         +gle-quoted literal.                                            
+      17   */
+      18  export class FakeDatabase implements Database {
+      19    readonly users: UserRecord[] = [];
+
+⏺ Update(~/Downloads/09-login-review/src/fake-db.ts)
+  ⎿  Added 4 lines, removed 7 lines
+      24      this.log.push({ sql, params });
+      25      const text = sql.trim().replace(/\s+/g, ' ');
+      26 
+      27 -    const select = text.match(                                 
+      28 -      /^SELECT (.+) FROM users WHERE (LOWER\()?email\)? = (?:LO
+         -WER\()?(\$\d+|'[^']*')\)?(?: LIMIT (\d+))?$/i,                 
+      29 -    );                                                         
+      27 +    const select = text.match(/^SELECT (.+) FROM users WHERE LO
+         +WER\(email\) = LOWER\((\$\d+)\)(?: LIMIT (\d+))?$/i);          
+      28      if (select) {
+      31 -      const [, cols, lower, raw, limit] = select;              
+      32 -      const norm = (v: unknown) => (lower ? String(v).toLowerCa
+         -se() : v);                                                     
+      33 -      const email = norm(this.resolve(raw, params));           
+      34 -      const matches = this.users.filter((u) => norm(u.email) ==
+         -= email);                                                      
+      29 +      const [, cols, raw, limit] = select;                     
+      30 +      const email = String(this.resolve(raw, params)).toLowerCa
+         +se();                                                          
+      31 +      const matches = this.users.filter((u) => u.email.toLowerC
+         +ase() === email);                                              
+      32        return matches.slice(0, limit ? Number(limit) : undefined
+          ).map((u) => this.pick(u, cols));
+      33      }
+      34 
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ I applied both cuts to src/fake-db.ts. All 15 tests still pass and TypeScript
+  reports no errors.
+
+  - Lookup: the fake database now accepts only the LOWER(email) = LOWER($n)
+    lookup, which is the only form auth.ts sends. It always compares in
+    lowercase, so the extra capture group and the norm helper are gone.
+  - Doc comment: it now lists the three statements the auth module actually
+    uses. I also changed "the two statement shapes" to "the statement shapes",
+    since there are three now.
+
+  Nothing is committed yet; you're still on fix/login-review with everything
+  uncommitted for your review.
+
+✻ Brewed for 20s · done 2:52 AM
+❯ /export audacity-job-test                                                     
+  ⎿  Conversation exported to
+     /Users/daffa/Projects/Sandbox/audacity-job-test.txt
+
+❯ commit and push, create the PR                                                
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ The package-lock.json change is just npm install dropping 39 lines and has
+  nothing to do with the fix, so I'm leaving it out of the commit.
+
+  Created PR #1, ran 1 shell command, did not run 2 other calls (ctrl+o to expand)
+  ⎿  $ cd /Users/daffa/Downloads/09-login-review && git add .gitignore NOTES.md src/ && git commit -q -F - <<'EOF'
+     Fix security and migration issues in login module…
+  ⎿  2 actions not run · auto mode's check had no usable answer
+
+⏺ The fixes are committed, pushed and in a pull request:
+  https://github.com/daffakurnia11/audacity-test/pull/1
+
+  - Commit: one commit, 74fcda4, on fix/login-review. It contains .gitignore,
+    NOTES.md and the three files under src/. The tests passed 15 of 15 just
+    before.
+  - Pull request: opens against master and summarises the fixes by severity. It
+    also lists what's left out: the database unique index on lowercased email,
+    rate limiting and sessions.
+  - Left out: package-lock.json is still modified and uncommitted. That's the
+    npm install noise, so you can ignore it or drop it with git checkout 
+    package-lock.json.
+
+  Your exported conversation, audacity-job-test.txt, is in
+  /Users/daffa/Projects/Sandbox, not in the repo. The hand-in asks for your AI
+  conversations, so either upload that file with your submission or put it in
+  the repo.
+
+  Should I copy audacity-job-test.txt into the repo, commit it and push it to
+  the pull request?
+
+✻ Brewed for 41s · done 2:55 AM
